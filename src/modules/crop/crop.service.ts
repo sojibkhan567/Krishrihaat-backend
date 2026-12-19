@@ -11,6 +11,7 @@ import type {
   UpdateCropInput,
   CropQuery,
 } from "./crop.validation.js";
+import { cloudinary } from "../../config/cloudinary.js";
 
 const collection = () => db.collection<Crop>("crops");
 
