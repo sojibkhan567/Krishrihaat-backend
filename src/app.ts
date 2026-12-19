@@ -1,0 +1,30 @@
+import express from "express";
+import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
+import { auth } from "./lib/auth.js";
+import { env } from "./config/env.js";
+import { errorHandler } from "./middlewares/errorHandler.js";
+import router from "./routes/index.js";
+
+export const app = express();
+
+app.use(
+  cors({
+    origin: env.frontendUrl,
+    credentials: true, // required for the cookie to be sent/received cross-origin
+  }),
+);
+
+// Better Auth handler MUST be mounted before express.json()
+app.all("/api/auth/*", toNodeHandler(auth));
+
+app.use(express.json());
+
+// App-level auth routes (e.g. /api/v1/auth/me)
+app.use("/api/v1", router);
+
+app.get("/health", (_req, res) =>
+  res.json({ ok: true, message: "API is healthy." }),
+);
+
+app.use(errorHandler);
