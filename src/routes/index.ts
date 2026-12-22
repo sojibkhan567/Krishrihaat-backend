@@ -2,12 +2,14 @@ import { Router } from "express";
 import authRoutes from "../modules/auth/auth.routes.js";
 import cropRoutes from "../modules/crop/crop.routes.js";
 import batchRoutes from "../modules/batch/batch.routes.js";
+import orderRoutes from "../modules/order/order.route.js";
 
 const router = Router();
 
 router.use("/auth", authRoutes);
 router.use("/crops", cropRoutes);
 router.use("/batches", batchRoutes);
+router.use("/orders", orderRoutes);
 // future: router.use("/crops", cropRoutes); router.use("/batches", batchRoutes); ...
 
 export default router;

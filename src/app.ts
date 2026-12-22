@@ -19,6 +19,7 @@ app.use(
 app.all("/api/auth/*", toNodeHandler(auth));
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 // App-level auth routes (e.g. /api/v1/auth/me)
 app.use("/api/v1", router);

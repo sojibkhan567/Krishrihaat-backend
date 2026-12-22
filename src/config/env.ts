@@ -18,4 +18,7 @@ export const env = {
   cloudinaryCloudName: required("CLOUDINARY_CLOUD_NAME"),
   cloudinaryApiKey: required("CLOUDINARY_API_KEY"),
   cloudinaryApiSecret: required("CLOUDINARY_API_SECRET"),
+  sslcommerzStoreId: required("SSLCOMMERZ_STORE_ID"),
+  sslcommerzStorePassword: required("SSLCOMMERZ_STORE_PASSWORD"),
+  sslcommerzIsLive: process.env.SSLCOMMERZ_IS_LIVE === "true",
 };
