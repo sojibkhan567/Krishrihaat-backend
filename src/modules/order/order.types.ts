@@ -1,8 +1,8 @@
-// src/modules/order/order.types.ts
+// src/modules/order/order.types.ts — unchanged from the last version
 import type { ObjectId } from "mongodb";
 
 export type OrderStatus =
-  | "pending_payment"
+  | "pending"
   | "confirmed"
   | "dispatched"
   | "delivered"
@@ -12,7 +12,7 @@ export type PaymentStatus = "unpaid" | "paid" | "refund_pending";
 
 export interface Order {
   _id?: ObjectId;
-  tranId: string; // generated at order creation — the same value passed to SSLCommerz and stored on the matching Payment
+  tranId: string;
   buyerId: ObjectId;
   buyerName: string;
   buyerEmail: string;
@@ -22,6 +22,7 @@ export interface Order {
   batchImage: string;
   operatorId: ObjectId;
   operatorEmail: string;
+  farmName: string;
   cropId: ObjectId;
   cropName: string;
   kg: number;

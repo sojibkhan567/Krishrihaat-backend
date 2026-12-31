@@ -1,3 +1,4 @@
+// src/modules/crop/crop.service.ts
 import { ObjectId } from "mongodb";
 import { db } from "../../config/db.js";
 import { ApiError } from "../../common/ApiError.js";
@@ -11,9 +12,12 @@ import type {
   UpdateCropInput,
   CropQuery,
 } from "./crop.validation.js";
-import { cloudinary } from "../../config/cloudinary.js";
 
 const collection = () => db.collection<Crop>("crops");
+
+// Treat search text literally, not as a regular expression.
+const escapeRegex = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export async function ensureCropIndexes() {
   await collection().createIndex({ name: 1 }, { unique: true });
@@ -54,7 +58,8 @@ export async function listCrops(query: CropQuery) {
   const filter: Record<string, unknown> = {};
   if (query.category) filter.category = query.category;
   if (query.isActive !== undefined) filter.isActive = query.isActive;
-  if (query.search) filter.name = { $regex: query.search, $options: "i" };
+  if (query.search)
+    filter.name = { $regex: escapeRegex(query.search), $options: "i" };
 
   const skip = (query.page - 1) * query.limit;
 
@@ -113,13 +118,14 @@ export async function updateCrop(
     );
     update.image = url;
     update.imagePublicId = publicId;
-    // Only delete the old asset after the new one is confirmed uploaded
-    if (existing.imagePublicId) {
-      await deleteCloudinaryImage(existing.imagePublicId).catch(() => null);
-    }
   }
 
   await collection().updateOne({ _id: existing._id }, { $set: update });
+
+  // Delete the old image only once the new one is saved
+  if (file && existing.imagePublicId) {
+    await deleteCloudinaryImage(existing.imagePublicId).catch(() => null);
+  }
   return collection().findOne({ _id: existing._id });
 }
 
@@ -139,8 +145,15 @@ export async function deleteCrop(id: string) {
   const existing = await collection().findOne({ _id: new ObjectId(id) });
   if (!existing) throw new ApiError(404, "Crop not found");
 
-  // Feature #3 (batches) will add a check here to block deletion
-  // if any harvest batch still references this crop.
+  const inUse = await db
+    .collection("batches")
+    .countDocuments({ cropId: existing._id }, { limit: 1 });
+  if (inUse) {
+    throw new ApiError(
+      409,
+      "This crop has harvest batches. Deactivate it instead.",
+    );
+  }
 
   await collection().deleteOne({ _id: existing._id });
   if (existing.imagePublicId) {

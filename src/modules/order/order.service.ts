@@ -1,4 +1,3 @@
-// src/modules/order/order.service.ts
 import { randomUUID } from "crypto";
 import { ObjectId } from "mongodb";
 import { db } from "../../config/db.js";
@@ -45,6 +44,7 @@ export async function createOrder(
     batchImage: batch.image,
     operatorId: batch.operatorId,
     operatorEmail: batch.operatorEmail,
+    farmName: batch.farmName,
     cropId: batch.cropId,
     cropName: batch.cropName,
     kg: input.kg,
@@ -54,7 +54,7 @@ export async function createOrder(
     deliveryDistrict: input.deliveryDistrict,
     deliveryAddress: input.deliveryAddress,
     harvestDate: batch.harvestDate,
-    status: "pending_payment",
+    status: "pending",
     paymentStatus: "unpaid",
     createdAt: now,
     updatedAt: now,
@@ -67,6 +67,13 @@ export async function createOrder(
 export async function listUserOrders(buyerId: string, query: OrderQuery) {
   const filter: Record<string, unknown> = { buyerId: new ObjectId(buyerId) };
   if (query.status) filter.status = query.status;
+  if (query.search) {
+    filter.$or = [
+      { cropName: { $regex: query.search, $options: "i" } },
+      { farmName: { $regex: query.search, $options: "i" } },
+      { batchTitle: { $regex: query.search, $options: "i" } },
+    ];
+  }
 
   const skip = (query.page - 1) * query.limit;
   const [items, total] = await Promise.all([
@@ -90,6 +97,30 @@ export async function listUserOrders(buyerId: string, query: OrderQuery) {
   };
 }
 
+export async function getUserOrderStatusCounts(buyerId: string) {
+  const id = new ObjectId(buyerId);
+  const results = await orders()
+    .aggregate([
+      { $match: { buyerId: id } },
+      { $group: { _id: "$status", count: { $sum: 1 } } },
+    ])
+    .toArray();
+  const counts: Record<string, number> = {
+    pending: 0,
+    confirmed: 0,
+    dispatched: 0,
+    delivered: 0,
+    cancelled: 0,
+    failed: 0,
+  };
+  let all = 0;
+  for (const r of results) {
+    counts[r._id as string] = r.count;
+    all += r.count;
+  }
+  return { all, ...counts };
+}
+
 export async function getOrderById(id: string) {
   if (!ObjectId.isValid(id)) throw new ApiError(400, "Invalid order id");
   const order = await orders().findOne({ _id: new ObjectId(id) });
@@ -107,16 +138,15 @@ export async function assertOrderOwnership(orderId: string, buyerId: string) {
   const order = await getOrderById(orderId);
   if (order.buyerId.toString() !== buyerId)
     throw new ApiError(403, "This order doesn't belong to you");
-  if (order.status !== "pending_payment")
+  if (order.status !== "pending")
     throw new ApiError(400, "This order has already been processed");
   return order;
 }
 
-// Called once SSLCommerz validation confirms a VALID payment.
 export async function confirmOrderPayment(orderId: ObjectId) {
   const order = await orders().findOne({ _id: orderId });
   if (!order) throw new ApiError(404, "Order not found");
-  if (order.status !== "pending_payment") return order; // already processed — avoid double-decrementing stock
+  if (order.status !== "pending") return order; // idempotent
 
   const batch = await batches().findOne({ _id: order.batchId });
   if (!batch || batch.availableKg < order.kg) {
@@ -152,15 +182,9 @@ export async function confirmOrderPayment(orderId: ObjectId) {
 
 export async function markOrderPaymentFailed(orderId: ObjectId) {
   await orders().updateOne(
-    { _id: orderId, status: "pending_payment" },
+    { _id: orderId, status: "pending" },
     { $set: { status: "failed", updatedAt: new Date() } },
   );
-}
-
-// On a user-initiated cancel at the gateway, leave the order retryable rather
-// than permanently failed — same tranId can be reused for a fresh payment attempt.
-export async function markOrderPaymentCancelled(_orderId: ObjectId) {
-  // Intentionally a no-op on the order itself; the Payment row (status CANCELLED) is the record of this attempt.
 }
 
 export async function cancelOrdersForBatch(batchId: ObjectId) {
@@ -179,7 +203,7 @@ export async function cancelOrdersForBatch(batchId: ObjectId) {
     },
   );
   await orders().updateMany(
-    { batchId, paymentStatus: "unpaid", status: "pending_payment" },
+    { batchId, paymentStatus: "unpaid", status: "pending" },
     { $set: { status: "cancelled", updatedAt: new Date() } },
   );
 }
@@ -196,7 +220,6 @@ export async function getBatchOrders(batchId: string, operatorId: string) {
     .toArray();
 }
 
-// ----- Aggregations -----
 export async function getUserOverviewStats(buyerId: string) {
   const id = new ObjectId(buyerId);
   const [stats] = await orders()

@@ -68,11 +68,4 @@ router.patch(
   cancelBatchHandler,
 );
 
-// router.get(
-//   "/:id/orders",
-//   requireAuth,
-//   requireRole("operator"),
-//   getBatchOrdersHandler,
-// );
-
 export default router;

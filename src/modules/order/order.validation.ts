@@ -17,7 +17,7 @@ export const createOrderSchema = z.object({
 export const orderQuerySchema = z.object({
   status: z
     .enum([
-      "pending_payment",
+      "pending",
       "confirmed",
       "dispatched",
       "delivered",
@@ -25,6 +25,7 @@ export const orderQuerySchema = z.object({
       "failed",
     ])
     .optional(),
+  search: z.string().optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(20),
 });

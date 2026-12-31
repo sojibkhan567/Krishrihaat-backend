@@ -2,18 +2,17 @@
 import { ObjectId } from "mongodb";
 import { db } from "../../config/db.js";
 import { ApiError } from "../../common/ApiError.js";
+import { stripe } from "../../lib/stripe.js";
+import { env } from "../../config/env.js";
 import {
-  initiateSslcommerzPayment,
-  validateSslcommerzPayment,
-} from "../../lib/sslcommerz.js";
-import {
-  assertOrderOwnership,
+  createOrder,
+  getOrderById,
   getOrderByTranId,
   confirmOrderPayment,
   markOrderPaymentFailed,
-  markOrderPaymentCancelled,
 } from "../order/order.service.js";
 import type { Payment } from "./payment.types.js";
+import type { CreateOrderInput } from "../order/order.validation.js";
 
 const payments = () => db.collection<Payment>("payments");
 
@@ -22,85 +21,124 @@ export async function ensurePaymentIndexes() {
   await payments().createIndex({ batchId: 1 });
   await payments().createIndex({ status: 1 });
   await payments().createIndex({ tranId: 1 });
+  await payments().createIndex({ stripeSessionId: 1 }, { unique: true });
 }
 
-export async function initiatePayment(orderId: string, buyerId: string) {
-  const order = await assertOrderOwnership(orderId, buyerId);
+// Rule 1: buyer pre-orders N kg → order saved 'pending'/'unpaid' with a unique
+// tranId → a Stripe Checkout Session is created in the same request.
+export async function placeOrderAndCreateCheckout(
+  buyer: { id: string; name: string; email: string; phone?: string },
+  input: CreateOrderInput,
+) {
+  const order = await createOrder(buyer, input);
 
-  const response = await initiateSslcommerzPayment({
-    tranId: order.tranId,
-    totalAmount: order.totalAmount,
-    cusName: order.buyerName,
-    cusEmail: order.buyerEmail,
-    cusPhone: order.buyerPhone ?? "01700000000",
-    cusAddress: order.deliveryAddress,
-    cusCity: order.deliveryDistrict,
-    productName: order.batchTitle,
+  const session = await stripe.checkout.sessions.create({
+    mode: "payment",
+    customer_email: order.buyerEmail,
+    client_reference_id: order.tranId,
+    line_items: [
+      {
+        price_data: {
+          currency: "bdt",
+          unit_amount: Math.round(order.totalAmount * 100), // smallest unit (poisha)
+          product_data: {
+            name: order.batchTitle,
+            description: `${order.kg}kg × ৳${order.pricePerKg}/kg from ${order.farmName}`,
+          },
+        },
+        quantity: 1,
+      },
+    ],
+    success_url: `${env.frontendUrl}/payment/result?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${env.frontendUrl}/payment/result?session_id={CHECKOUT_SESSION_ID}&cancelled=true`,
+    metadata: { orderId: order._id!.toString(), tranId: order.tranId },
   });
 
-  if (response.status !== "SUCCESS" || !response.GatewayPageURL) {
-    throw new ApiError(
-      502,
-      response.failedreason ?? "Could not initiate payment with SSLCommerz",
-    );
-  }
-
-  return { gatewayUrl: response.GatewayPageURL };
+  return { order, checkoutUrl: session.url! };
 }
 
 async function recordPayment(data: Omit<Payment, "_id" | "createdAt">) {
+  const existing = await payments().findOne({
+    stripeSessionId: data.stripeSessionId,
+  });
+  if (existing) return existing; // idempotent — webhook + verify-on-return can both fire
   const payment: Payment = { ...data, createdAt: new Date() };
   await payments().insertOne(payment);
   return payment;
 }
 
-// Shared by both the success redirect and the IPN callback — SSLCommerz calls
-// both, and either can arrive first, so this must be safe to run more than once.
-export async function processValidatedPayment(tranId: string, valId: string) {
-  const order = await getOrderByTranId(tranId);
-
-  // Already processed by the other callback path — don't double-insert or double-decrement stock.
-  const existing = await payments().findOne({ tranId, status: "VALID" });
-  if (existing) return { order, payment: existing };
-
-  const validation = await validateSslcommerzPayment(valId);
-
-  if (validation.status !== "VALID" && validation.status !== "VALIDATED") {
-    throw new ApiError(400, "Payment could not be validated");
-  }
-  if (validation.tran_id !== tranId) {
-    throw new ApiError(400, "Transaction ID mismatch");
-  }
-  if (Number(validation.amount) < order.totalAmount) {
-    throw new ApiError(400, "Paid amount does not match order total");
-  }
-
-  const payment = await recordPayment({
-    orderId: order._id!,
-    batchId: order.batchId,
-    tranId,
-    valId,
-    amount: Number(validation.amount),
-    currency: "BDT",
-    status: "VALID",
-    cardType: validation.card_type,
-    buyerEmail: order.buyerEmail,
-    operatorEmail: order.operatorEmail,
-    cropName: order.cropName,
+// Used by BOTH the "verify on return" endpoint and the webhook — must be safe to call twice for the same session.
+export async function confirmFromStripeSession(sessionId: string) {
+  const session = await stripe.checkout.sessions.retrieve(sessionId, {
+    expand: ["payment_intent"],
   });
 
-  const updatedOrder = await confirmOrderPayment(order._id!);
-  return { order: updatedOrder, payment };
+  const orderId = session.metadata?.orderId;
+  if (!orderId) throw new ApiError(400, "Session has no associated order");
+
+  const order = await getOrderById(orderId);
+
+  if (session.payment_status === "paid") {
+    const paymentIntent = session.payment_intent;
+    const paymentIntentId =
+      typeof paymentIntent === "string" ? paymentIntent : paymentIntent?.id;
+
+    const payment = await recordPayment({
+      orderId: order._id!,
+      batchId: order.batchId,
+      tranId: order.tranId,
+      stripeSessionId: session.id,
+      stripePaymentIntentId: paymentIntentId,
+      amount: (session.amount_total ?? 0) / 100,
+      currency: "BDT",
+      status: "VALID",
+      paymentMethod: session.payment_method_types?.[0] ?? "card",
+      buyerEmail: order.buyerEmail,
+      operatorEmail: order.operatorEmail,
+      cropName: order.cropName,
+    });
+
+    const updatedOrder = await confirmOrderPayment(order._id!);
+    return { order: updatedOrder, payment, resultStatus: "success" as const };
+  }
+
+  if (session.status === "expired") {
+    const payment = await recordPayment({
+      orderId: order._id!,
+      batchId: order.batchId,
+      tranId: order.tranId,
+      stripeSessionId: session.id,
+      amount: (session.amount_total ?? order.totalAmount * 100) / 100,
+      currency: "BDT",
+      status: "CANCELLED",
+      buyerEmail: order.buyerEmail,
+      operatorEmail: order.operatorEmail,
+      cropName: order.cropName,
+    });
+    await markOrderPaymentFailed(order._id!);
+    return {
+      order: await getOrderById(orderId),
+      payment,
+      resultStatus: "cancelled" as const,
+    };
+  }
+
+  // Still open / unpaid — buyer hasn't completed checkout yet.
+  return { order, payment: null, resultStatus: "pending" as const };
 }
 
-export async function processFailedPayment(tranId: string) {
-  const order = await getOrderByTranId(tranId);
+export async function recordFailedPayment(sessionId: string) {
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  const orderId = session.metadata?.orderId;
+  if (!orderId) return;
+  const order = await getOrderById(orderId);
 
   await recordPayment({
     orderId: order._id!,
     batchId: order.batchId,
-    tranId,
-    amount: order.totalAmount,
+    tranId: order.tranId,
+    stripeSessionId: session.id,
+    amount: (session.amount_total ?? order.totalAmount * 100) / 100,
     currency: "BDT",
     status: "FAILED",
     buyerEmail: order.buyerEmail,
@@ -109,26 +147,37 @@ export async function processFailedPayment(tranId: string) {
   });
 
   await markOrderPaymentFailed(order._id!);
-  return order;
 }
 
-export async function processCancelledPayment(tranId: string) {
-  const order = await getOrderByTranId(tranId);
-
-  await recordPayment({
-    orderId: order._id!,
-    batchId: order.batchId,
-    tranId,
-    amount: order.totalAmount,
-    currency: "BDT",
-    status: "CANCELLED",
-    buyerEmail: order.buyerEmail,
-    operatorEmail: order.operatorEmail,
-    cropName: order.cropName,
-  });
-
-  await markOrderPaymentCancelled(order._id!);
-  return order;
+export async function handleStripeWebhookEvent(
+  event: import("stripe").Stripe.Event,
+) {
+  switch (event.type) {
+    case "checkout.session.completed": {
+      const session = event.data
+        .object as import("stripe").Stripe.Checkout.Session;
+      await confirmFromStripeSession(session.id);
+      break;
+    }
+    case "checkout.session.expired": {
+      const session = event.data
+        .object as import("stripe").Stripe.Checkout.Session;
+      await confirmFromStripeSession(session.id); // handles the "expired" → CANCELLED branch above
+      break;
+    }
+    case "payment_intent.payment_failed": {
+      const intent = event.data.object as import("stripe").Stripe.PaymentIntent;
+      const sessions = await stripe.checkout.sessions.list({
+        payment_intent: intent.id,
+        limit: 1,
+      });
+      const session = sessions.data[0];
+      if (session) await recordFailedPayment(session.id);
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 export const listUserPayments = (buyerEmail: string) =>
@@ -156,7 +205,6 @@ export const getOperatorRevenue = (operatorEmail: string) =>
   getTotalValidRevenue({ operatorEmail });
 
 export function getRevenueByCropCategory() {
-  // payments only store cropName (not cropId), so join crops by name to get category
   return payments()
     .aggregate([
       { $match: { status: "VALID" } },

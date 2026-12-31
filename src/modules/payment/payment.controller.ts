@@ -2,87 +2,80 @@
 import type { Request, Response, NextFunction } from "express";
 import type { AuthedRequest } from "../../middlewares/requireAuth.js";
 import { sendSuccess } from "../../common/ApiResponse.js";
+import { ApiError } from "../../common/ApiError.js";
+import { stripe } from "../../lib/stripe.js";
 import { env } from "../../config/env.js";
 import * as paymentService from "./payment.service.js";
 
-export async function initiatePaymentHandler(
+// Rule 1: order creation + Stripe Checkout Session creation, in one request.
+export async function createOrderCheckoutHandler(
   req: AuthedRequest,
   res: Response,
   next: NextFunction,
 ) {
   try {
     const user = req.user as any;
-    const result = await paymentService.initiatePayment(
-      req.body.orderId,
-      user.id,
+    const { order, checkoutUrl } =
+      await paymentService.placeOrderAndCreateCheckout(
+        { id: user.id, name: user.name, email: user.email, phone: user.phone },
+        req.body,
+      );
+    return sendSuccess(
+      res,
+      { order, checkoutUrl },
+      "Order placed — redirecting to payment",
+      201,
     );
-    return sendSuccess(res, result, "Payment session created");
   } catch (err) {
     next(err);
   }
 }
 
-// --- SSLCommerz server-to-server / redirect callbacks (public, no auth) ---
-
-export async function successHandler(req: Request, res: Response) {
+// Called by the frontend's /payment/result page immediately after Stripe redirects back —
+// gives instant feedback without waiting on the webhook.
+export async function verifySessionHandler(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+) {
   try {
-    const { tran_id, val_id } = req.body;
-    await paymentService.processValidatedPayment(tran_id, val_id);
-    return res.redirect(
-      302,
-      `${env.frontendUrl}/dashboard/user/orders?payment=success&tran_id=${tran_id}`,
+    const user = req.user as any;
+    const result = await paymentService.confirmFromStripeSession(
+      req.params.sessionId,
+    );
+    if (!result.order) throw new ApiError(404, "Order not found");
+    if (result.order.buyerId.toString() !== user.id)
+      throw new ApiError(403, "This session doesn't belong to you");
+    return sendSuccess(res, result, "Payment status checked");
+  } catch (err) {
+    next(err);
+  }
+}
+
+// Stripe webhook — the authoritative confirmation path, works even if the
+// buyer closes the tab before the success redirect fires.
+export async function stripeWebhookHandler(req: Request, res: Response) {
+  const signature = req.headers["stripe-signature"];
+  let event;
+
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body,
+      signature as string,
+      env.stripeWebhookSecret,
     );
   } catch (err) {
-    console.error("SSLCommerz success handler error:", err);
-    return res.redirect(
-      302,
-      `${env.frontendUrl}/dashboard/user/orders?payment=error`,
-    );
+    console.error("Stripe webhook signature verification failed:", err);
+    return res.status(400).send(`Webhook Error: ${(err as Error).message}`);
   }
-}
 
-export async function failHandler(req: Request, res: Response) {
   try {
-    const { tran_id } = req.body;
-    await paymentService.processFailedPayment(tran_id);
+    await paymentService.handleStripeWebhookEvent(event);
   } catch (err) {
-    console.error("SSLCommerz fail handler error:", err);
+    console.error("Stripe webhook handling error:", err);
   }
-  return res.redirect(
-    302,
-    `${env.frontendUrl}/dashboard/user/orders?payment=failed`,
-  );
-}
 
-export async function cancelHandler(req: Request, res: Response) {
-  try {
-    const { tran_id } = req.body;
-    await paymentService.processCancelledPayment(tran_id);
-  } catch (err) {
-    console.error("SSLCommerz cancel handler error:", err);
-  }
-  return res.redirect(
-    302,
-    `${env.frontendUrl}/dashboard/user/orders?payment=cancelled`,
-  );
-}
-
-// IPN is server-to-server — SSLCommerz expects a plain 200 OK, not a redirect.
-export async function ipnHandler(req: Request, res: Response) {
-  try {
-    const { tran_id, val_id, status } = req.body;
-    if (status === "VALID" || status === "VALIDATED") {
-      await paymentService.processValidatedPayment(tran_id, val_id);
-    } else if (status === "FAILED") {
-      await paymentService.processFailedPayment(tran_id);
-    } else if (status === "CANCELLED") {
-      await paymentService.processCancelledPayment(tran_id);
-    }
-    return res.status(200).json({ received: true });
-  } catch (err) {
-    console.error("SSLCommerz IPN handler error:", err);
-    return res.status(200).json({ received: true }); // still 200 — SSLCommerz retries on non-200
-  }
+  return res.status(200).json({ received: true });
 }
 
 export async function myPaymentsHandler(

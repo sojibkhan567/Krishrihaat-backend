@@ -3,7 +3,7 @@ import type { Response, NextFunction } from "express";
 import type { AuthedRequest } from "../../middlewares/requireAuth.js";
 import { sendSuccess } from "../../common/ApiResponse.js";
 import * as batchService from "./batch.service.js";
-//import { getBatchOrders } from "../order/order.service.js";
+import { getBatchOrders } from "../order/order.service.js";
 
 export async function createBatchHandler(
   req: AuthedRequest,
@@ -130,24 +130,24 @@ export async function cancelBatchHandler(
   }
 }
 
-// export async function getBatchOrdersHandler(
-//   req: AuthedRequest,
-//   res: Response,
-//   next: NextFunction,
-// ) {
-//   try {
-//     const user = req.user as any;
-//     const summary = await batchService.getBatchOrdersSummary(
-//       req.params.id,
-//       user.id,
-//     );
-//     const items = await getBatchOrders(req.params.id, user.id);
-//     return sendSuccess(
-//       res,
-//       { summary, items },
-//       "Batch orders fetched successfully",
-//     );
-//   } catch (err) {
-//     next(err);
-//   }
-// }
+export async function getBatchOrdersHandler(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const user = req.user as any;
+    const summary = await batchService.getBatchOrdersSummary(
+      req.params.id,
+      user.id,
+    );
+    const items = await getBatchOrders(req.params.id, user.id);
+    return sendSuccess(
+      res,
+      { summary, items },
+      "Batch orders fetched successfully",
+    );
+  } catch (err) {
+    next(err);
+  }
+}

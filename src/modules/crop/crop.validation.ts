@@ -1,33 +1,41 @@
+// src/modules/crop/crop.validation.ts
 import { z } from "zod";
 import { cropCategories } from "./crop.types.js";
 
 const toBoolean = (val: unknown) => {
-  if (typeof val === "boolean") return val;
   if (val === "true") return true;
   if (val === "false") return false;
   return val;
 };
 
-export const createCropSchema = z.object({
-  name: z.string().min(2, "Name is too short").max(80),
+const booleanField = z.preprocess(toBoolean, z.boolean());
+
+// No defaults here, so a partial update can't overwrite stored values.
+const cropFields = z.object({
+  name: z.string().trim().min(2, "Name is too short").max(80),
   category: z.enum(cropCategories, { message: "Invalid category" }),
-  season: z.string().min(2).max(60),
-  description: z.string().min(2).max(300),
-  isActive: z.preprocess(toBoolean, z.boolean()).optional().default(true),
+  season: z.string().trim().min(2).max(60),
+  description: z.string().trim().min(2).max(300),
 });
 
-export const updateCropSchema = createCropSchema.partial();
+export const createCropSchema = cropFields.extend({
+  isActive: booleanField.optional().default(true),
+});
+
+export const updateCropSchema = cropFields.partial().extend({
+  isActive: booleanField.optional(),
+});
 
 export const cropQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(20),
   category: z.enum(cropCategories).optional(),
-  isActive: z.preprocess(toBoolean, z.boolean()).optional(),
-  search: z.string().optional(),
+  isActive: booleanField.optional(),
+  search: z.string().trim().max(80).optional(),
 });
 
 export const toggleStatusSchema = z.object({
-  isActive: z.preprocess(toBoolean, z.boolean()),
+  isActive: booleanField,
 });
 
 export type CreateCropInput = z.infer<typeof createCropSchema>;
