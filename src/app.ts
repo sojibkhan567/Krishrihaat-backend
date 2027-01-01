@@ -5,7 +5,6 @@ import { auth } from "./lib/auth.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import router from "./routes/index.js";
-import { stripeWebhookHandler } from "./modules/payment/payment.controller.js";
 
 export const app = express();
 
@@ -18,14 +17,6 @@ app.use(
 
 // Better Auth handler MUST be mounted before express.json()
 app.all("/api/auth/*", toNodeHandler(auth));
-
-// Stripe webhook — raw body required for signature verification, must come
-// before express.json() parses the body into an object.
-app.post(
-  "/api/v1/payments/webhook",
-  express.raw({ type: "application/json" }),
-  stripeWebhookHandler,
-);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
