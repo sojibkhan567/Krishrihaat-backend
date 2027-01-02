@@ -5,6 +5,7 @@ import { env } from "./config/env.js";
 import { ensureCropIndexes } from "./modules/crop/crop.service.js";
 import { ensureBatchIndexes } from "./modules/batch/batch.service.js";
 import { ensureOrderIndexes } from "./modules/order/order.service.js";
+import { ensurePaymentIndexes } from "./modules/payment/payment.service.js";
 
 async function bootstrap() {
   await connectDB();
@@ -12,6 +13,7 @@ async function bootstrap() {
     ensureCropIndexes(),
     ensureBatchIndexes(),
     ensureOrderIndexes(),
+    ensurePaymentIndexes(),
   ]);
   app.listen(env.port, () =>
     console.log(`🚀 KrishiHaat API running on port ${env.port}`),

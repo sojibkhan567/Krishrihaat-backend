@@ -9,7 +9,7 @@ import {
   getOrderHandler,
   orderStatusCountsHandler,
 } from "./order.controller.js";
-//import { createOrderCheckoutHandler } from "../payment/payment.controller.js";
+import { createOrderCheckoutHandler } from "../payment/payment.controller.js";
 
 const router = Router();
 
@@ -18,6 +18,7 @@ router.post(
   requireAuth,
   requireRole("buyer"),
   validate(createOrderSchema),
+  createOrderCheckoutHandler,
 );
 router.get(
   "/me",

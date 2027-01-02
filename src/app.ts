@@ -5,6 +5,7 @@ import { auth } from "./lib/auth.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import router from "./routes/index.js";
+import { stripeWebhookHandler } from "./modules/payment/payment.controller.js";
 
 export const app = express();
 
@@ -20,6 +21,13 @@ app.all("/api/auth/*", toNodeHandler(auth));
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+// Stripe webhook — raw body required for signature verification.
+app.post(
+  "/api/v1/payments/webhook",
+  express.raw({ type: "application/json" }),
+  stripeWebhookHandler,
+);
 
 // App-level auth routes (e.g. /api/v1/auth/me)
 app.use("/api/v1", router);
